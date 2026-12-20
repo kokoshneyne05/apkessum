@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 (cd frontend && npm ci && npm run build)
+xcodebuild -version
+xcrun --sdk iphoneos --show-sdk-version
 xcodegen generate
 mkdir -p out
 args=(-project AppleseumLab.xcodeproj -scheme AppleseumLab -configuration Release -derivedDataPath .build)
@@ -19,4 +21,5 @@ mkdir -p .build/Payload
 ditto "$products/Release-iphoneos/$app" ".build/Payload/$app"
 ditto -c -k --keepParent --norsrc .build/Payload out/AppleseumLab-unsigned.ipa
 ditto -c -k --keepParent --norsrc "$products/Release-iphonesimulator/$app" out/AppleseumLab-simulator.zip
+cp App/AppleseumLab.entitlements out/
 (cd out && unzip -tq AppleseumLab-unsigned.ipa && unzip -tq AppleseumLab-simulator.zip && shasum -a 256 *.zip *.ipa > SHA256SUMS)

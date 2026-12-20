@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   package:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - name: Fetch exact commit (Git SHA-256)
@@ -17,7 +17,7 @@ jobs:
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
@@ -26,20 +26,21 @@ jobs:
         run: command -v xcodegen || brew install xcodegen
       - name: Compile device and simulator builds
         run: ./scripts/build.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: AppleseumLab-iOS
           path: out/
           if-no-files-found: error
       - name: Launch simulator build
         run: |
-          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r,ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone")))')
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r,ds in json.load(sys.stdin)["devices"].items() if "iOS-27" in r for d in ds if d["name"].startswith("iPhone")))')
+          echo "Simulator ID $id"
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" .build/Build/Products/Release-iphonesimulator/AppleseumLab.app
           xcrun simctl launch "$id" org.appleseum.lab
           sleep 5
           xcrun simctl io "$id" screenshot simulator.png
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Simulator-screen
           path: simulator.png

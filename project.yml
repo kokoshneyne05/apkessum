@@ -20,6 +20,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.appleseum.lab
+        CODE_SIGN_ENTITLEMENTS: App/AppleseumLab.entitlements
         MARKETING_VERSION: 1.2.1
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: 5.0

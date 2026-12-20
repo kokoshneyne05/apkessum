@@ -8,6 +8,7 @@ struct LabApp: App {
         WindowGroup {
             TabView {
                 LibraryView().tabItem { Label("Мои IPA", systemImage: "tray.full") }
+                AppleView().tabItem { Label("Apple", systemImage: "apple.logo") }
                 SimulationView().tabItem { Label("Симулятор", systemImage: "flask") }
                 AboutView().tabItem { Label("О проекте", systemImage: "info.circle") }
             }
