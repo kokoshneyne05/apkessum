@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.xcodeproj/
+.DS_Store
+.build/
+out/
+*.ipa
+*.p12
+*.mobileprovision
