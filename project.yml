@@ -12,9 +12,6 @@ targets:
     type: application
     sources:
       - path: App
-      - path: frontend/dist
-        type: folder
-        buildPhase: resources
     dependencies:
       - package: ZIPFoundation
     settings:

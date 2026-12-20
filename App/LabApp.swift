@@ -1,6 +1,5 @@
 import SwiftUI
 import UniformTypeIdentifiers
-import WebKit
 
 @main
 struct LabApp: App {
@@ -9,7 +8,6 @@ struct LabApp: App {
             TabView {
                 LibraryView().tabItem { Label("Мои IPA", systemImage: "tray.full") }
                 AppleView().tabItem { Label("Apple", systemImage: "apple.logo") }
-                SimulationView().tabItem { Label("Симулятор", systemImage: "flask") }
                 AboutView().tabItem { Label("О проекте", systemImage: "info.circle") }
             }
             .tint(Color(red: 0.1, green: 0.61, blue: 0.49))
@@ -27,7 +25,7 @@ struct LibraryView: View {
     @State private var message: String?
     @State private var deleting: PackageRecord?
     private var filtered: [PackageRecord] {
-        records.filter { query.isEmpty || [$0.name, $0.bundle, $0.version, $0.id].joined(separator: " ").localizedCaseInsensitiveContains(query) }
+        records.filter { LabSearch.matches(query, fields: [$0.name, $0.bundle, $0.version, $0.id]) }
     }
     private var size: String {
         ByteCountFormatter.string(fromByteCount: records.reduce(Int64(0)) { $0 + $1.bytes }, countStyle: .file)
@@ -54,11 +52,11 @@ struct LibraryView: View {
                     Color(red: 0.09, green: 0.47, blue: 0.36)], startPoint: .topLeading, endPoint: .bottomTrailing))
                 if importing { ProgressView("Копирование и проверка…") }
                 if filtered.isEmpty {
-                    Text(records.isEmpty ? "Выберите архивы в «Файлах». Их копии хранятся отдельно от симулятора." : "Ничего не найдено.")
+                    Text(records.isEmpty ? "Выберите архивы в «Файлах». Копии сохраняются на устройстве." : "Ничего не найдено.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(filtered) { item in
-                    NavigationLink { PackageDetails(item: item) } label: {
+                    NavigationLink { PackageDetails(item: item, siblings: records.filter { $0.bundle == item.bundle && $0.id != item.id }) } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "shippingbox.fill").font(.title2).foregroundStyle(.teal)
                                 .frame(width: 46, height: 46).background(.teal.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
@@ -116,8 +114,7 @@ struct LibraryView: View {
 
 struct PackageDetails: View {
     let item: PackageRecord
-    @State private var progress = 0
-    @State private var attempt: UUID?
+    let siblings: [PackageRecord]
     var body: some View {
         List {
             Section("Сведения из Info.plist") {
@@ -132,67 +129,19 @@ struct PackageDetails: View {
             Section {
                 ShareLink(item: item.url) { Label("Экспорт оригинала", systemImage: "square.and.arrow.up") }
             } footer: { Text("Копия без изменений. Архив может содержать персональные данные. Подпись и безопасность содержимого не проверялись.") }
-            Section("Симуляция") {
-                if attempt != nil {
-                    ProgressView(value: Double(progress), total: 100)
-                    Text(progress == 100 ? "Сценарий завершён. Приложение не установлено." :
-                         progress < 20 ? "Подготовка манифеста…" : "Передача пакета · \(progress)%")
-                }
-                Button(attempt == nil || progress == 100 ? "Имитировать установку" : "Остановить") {
-                    attempt = attempt == nil || progress == 100 ? UUID() : nil
-                    progress = 0
-                }
-            }.task(id: attempt) {
-                guard attempt != nil else { return }
-                for step in 1...20 {
-                    do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
-                    progress = step * 5
+            if !siblings.isEmpty {
+                Section("Другие локальные версии") {
+                    ForEach(siblings) { version in
+                        NavigationLink {
+                            PackageDetails(item: version, siblings: [])
+                        } label: {
+                            LabeledContent(version.version, value: "Сборка " + version.build)
+                        }
+                    }
                 }
             }
         }.navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
     }
-}
-
-struct SimulationView: View {
-    @State private var session = UUID()
-    @State private var reset = false
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Label("Демо · без связи с Apple", systemImage: "flask.fill").font(.subheadline.bold())
-                Spacer()
-                Button("Сбросить") { reset = true }
-            }.padding(.horizontal).padding(.vertical, 10)
-            OfflineWebView().id(session)
-        }
-        .alert("Начать демо заново?", isPresented: $reset) {
-            Button("Сбросить", role: .destructive) { session = UUID() }
-            Button("Отмена", role: .cancel) {}
-        } message: { Text("Ваши файлы во вкладке «Мои IPA» сохранятся.") }
-    }
-}
-
-struct OfflineWebView: UIViewRepresentable {
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            let url = action.request.url
-            decisionHandler(url?.isFileURL == true && url?.lastPathComponent == "index.html" ? .allow : .cancel)
-        }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        let web = WKWebView(frame: .zero, configuration: config)
-        web.navigationDelegate = context.coordinator
-        web.scrollView.contentInsetAdjustmentBehavior = .never
-        if let page = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "dist") {
-            web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
-        }
-        return web
-    }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
 struct AboutView: View {
@@ -200,11 +149,10 @@ struct AboutView: View {
         NavigationStack {
             List {
                 Section("Appleseum Lab · 1.2.1") {
-                    Text("Независимая адаптация Appleseum от hyperion-cs. В основе симулятора — интерфейс и тестовые данные релиза v1.2.1.")
-                    Text("Симулятор использует вымышленную учётную запись. Загрузки, авторизация и установка условные. Не вводите личные данные.")
+                    Text("Независимая адаптация Appleseum от hyperion-cs. Нативная библиотека и поиск на основе релиза v1.2.1.")
                     Text("Реальные архивы импортируйте через «Мои IPA». Удаление приложения удалит его локальные копии.")
                 }
-                ForEach(["LICENSE", "ZIPFoundation-LICENSE", "ThirdParty"], id: \.self) { name in
+                ForEach(["LICENSE", "ZIPFoundation-LICENSE"], id: \.self) { name in
                     NavigationLink(name) {
                         ScrollView {
                             if let url = Bundle.main.url(forResource: name, withExtension: "txt"),

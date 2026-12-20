@@ -1,7 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-(cd frontend && npm ci && npm run build)
 xcodebuild -version
 xcrun --sdk iphoneos --show-sdk-version
 xcodegen generate
@@ -14,7 +13,6 @@ products=.build/Build/Products
 for platform in iphoneos iphonesimulator; do
   path="$products/Release-$platform/$app"
   test -x "$path/AppleseumLab"
-  test -f "$path/dist/index.html"
   plutil -lint "$path/Info.plist"
 done
 mkdir -p .build/Payload
