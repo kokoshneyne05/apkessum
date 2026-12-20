@@ -1,0 +1,6 @@
+{
+  "name": "Appleseum iOS 27",
+  "description": "Нативный порт hyperion-cs/appleseum v1.2.1 на Swift 6 и SwiftUI для iOS 27 с экспортом IPA из аккаунта, генератором manifest.plist и готовым Xcode-проектом.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

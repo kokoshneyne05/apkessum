@@ -1,0 +1,283 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      sign_mode:
+        description: "Режим сборки IPA"
+        required: true
+        default: "unsigned"
+        type: choice
+        options:
+          - unsigned
+          - signed
+      export_method:
+        description: "Метод экспорта (только для signed)"
+        required: false
+        default: "ad-hoc"
+        type: choice
+        options:
+          - ad-hoc
+          - development
+      release_version:
+        description: "Версия для имени файла (например, 1.2.1)"
+        required: false
+        default: "1.2.1"
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - "ios/**"
+      - "ios-engine/**"
+      - ".github/workflows/build-ipa.yml"
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Build Appleseum IPA (with real applekit Go core)
+    runs-on: macos-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Fetch exact commit (Git SHA-256)
+        run: |
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Select latest available Xcode
+        run: |
+          LATEST_XCODE=$(find /Applications -maxdepth 1 -name "Xcode*.app" | sort -V | tail -n 1)
+          echo "Using Xcode: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Setup Go 1.27 (for real hyperion-cs/appleseum applekit)
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          check-latest: true
+          cache: false
+
+      - name: Build real libappleseum.a from hyperion-cs/appleseum v1.2.1
+        run: |
+          set -euo pipefail
+          WORK_DIR="$RUNNER_TEMP/appleseum-go"
+          rm -rf "$WORK_DIR"
+          git clone --depth 1 --branch appleseum-v1.2.1 https://github.com/hyperion-cs/appleseum.git "$WORK_DIR"
+
+          mkdir -p "$WORK_DIR/iosbridge"
+          cp ios-engine/main.go "$WORK_DIR/iosbridge/main.go"
+
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          CLANG="$(xcrun --sdk iphoneos --find clang)"
+
+          mkdir -p ios/Vendor
+          (
+            cd "$WORK_DIR"
+            go version
+            GOOS=ios \
+            GOARCH=arm64 \
+            CGO_ENABLED=1 \
+            CC="$CLANG -isysroot $SDK_PATH -arch arm64 -miphoneos-version-min=18.0" \
+            CGO_CFLAGS="-isysroot $SDK_PATH -arch arm64 -miphoneos-version-min=18.0" \
+            CGO_LDFLAGS="-isysroot $SDK_PATH -arch arm64 -miphoneos-version-min=18.0" \
+            go build -buildmode=c-archive -trimpath -o "$GITHUB_WORKSPACE/ios/Vendor/libappleseum.a" ./iosbridge
+          )
+
+          cp ios/Vendor/libappleseum.h ios/Appleseum/Bridge/libappleseum.h
+          ls -lh ios/Vendor/libappleseum.a ios/Appleseum/Bridge/libappleseum.h
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Resolve version string
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF#refs/tags/v}"
+          elif [[ -n "${{ inputs.release_version }}" ]]; then
+            VER="${{ inputs.release_version }}"
+          else
+            VER="1.2.1"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: |
+          xcodegen generate --spec project.yml
+          ls -la
+
+      - name: Determine signing mode
+        id: sign
+        env:
+          P12_BASE64: ${{ secrets.P12_BASE64 }}
+          PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          REQUESTED="${{ inputs.sign_mode }}"
+          if [[ "$REQUESTED" == "signed" ]] || [[ -n "$P12_BASE64" && -n "$PROVISIONING_PROFILE_BASE64" && -n "$APPLE_TEAM_ID" && "$REQUESTED" != "unsigned" ]]; then
+            echo "mode=signed" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=unsigned" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Unsigned IPA (SideStore / AltStore / TrollStore)
+        if: steps.sign.outputs.mode == 'unsigned'
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          DERIVED="$RUNNER_TEMP/DerivedData"
+          OUT_DIR="$RUNNER_TEMP/ipa-output"
+          mkdir -p "$OUT_DIR"
+
+          xcodebuild \
+            -project Appleseum.xcodeproj \
+            -scheme Appleseum \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$DERIVED" \
+            MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            clean build
+
+          APP_PATH="$DERIVED/Build/Products/Release-iphoneos/Appleseum.app"
+          if [[ ! -d "$APP_PATH" ]]; then
+            echo "ERROR: Appleseum.app not found at $APP_PATH"
+            exit 1
+          fi
+
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
+
+          IPA_NAME="Appleseum-v${{ steps.meta.outputs.version }}-unsigned.ipa"
+          (cd "$RUNNER_TEMP" && zip -qry "$OUT_DIR/$IPA_NAME" Payload)
+          (cd "$OUT_DIR" && shasum -a 256 "$IPA_NAME" > "${IPA_NAME}.sha256")
+          ls -lh "$OUT_DIR"
+
+      - name: Import signing certificate & profile
+        if: steps.sign.outputs.mode == 'signed'
+        env:
+          P12_BASE64: ${{ secrets.P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          echo "$P12_BASE64" | base64 --decode -o "$RUNNER_TEMP/cert.p12"
+          echo "$PROVISIONING_PROFILE_BASE64" | base64 --decode -o "$RUNNER_TEMP/profile.mobileprovision"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< $(security cms -D -i "$RUNNER_TEMP/profile.mobileprovision"))
+          cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+          echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
+
+      - name: Build Signed IPA
+        if: steps.sign.outputs.mode == 'signed'
+        working-directory: ios
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          EXPORT_METHOD: ${{ inputs.export_method || 'ad-hoc' }}
+        run: |
+          set -euo pipefail
+          ARCHIVE_PATH="$RUNNER_TEMP/Appleseum.xcarchive"
+          EXPORT_DIR="$RUNNER_TEMP/ipa-export"
+          OUT_DIR="$RUNNER_TEMP/ipa-output"
+          mkdir -p "$EXPORT_DIR" "$OUT_DIR"
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${EXPORT_METHOD}</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>io.github.hyperioncs.appleseum</key>
+              <string>${PROFILE_UUID}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild \
+            -project Appleseum.xcodeproj \
+            -scheme Appleseum \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath "$ARCHIVE_PATH" \
+            MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build_number }}" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            PROVISIONING_PROFILE="$PROFILE_UUID" \
+            archive
+
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE_PATH" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$EXPORT_DIR"
+
+          IPA_FILE=$(find "$EXPORT_DIR" -name "*.ipa" | head -n 1)
+          IPA_NAME="Appleseum-v${{ steps.meta.outputs.version }}-signed.ipa"
+          cp "$IPA_FILE" "$OUT_DIR/$IPA_NAME"
+          (cd "$OUT_DIR" && shasum -a 256 "$IPA_NAME" > "${IPA_NAME}.sha256")
+          ls -lh "$OUT_DIR"
+
+      - name: Cleanup signing keychain
+        if: always() && steps.sign.outputs.mode == 'signed'
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" && -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/profile.mobileprovision" "$RUNNER_TEMP/ExportOptions.plist"
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Appleseum-IPA-v${{ steps.meta.outputs.version }}-${{ steps.sign.outputs.mode }}
+          path: ${{ runner.temp }}/ipa-output/*
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ runner.temp }}/ipa-output/*
+          generate_release_notes: true

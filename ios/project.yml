@@ -1,0 +1,59 @@
+name: Appleseum
+options:
+  bundleIdPrefix: io.github.hyperioncs
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  defaultConfig: Release
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    PRODUCT_NAME: Appleseum
+
+targets:
+  Appleseum:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Appleseum
+        excludes:
+          - "Resources/**"
+          - "Bridge/*.h"
+    resources:
+      - path: Appleseum/Resources/Assets.xcassets
+        optional: true
+    info:
+      path: Appleseum/Resources/Info.plist
+    entitlements:
+      path: Appleseum/Resources/Appleseum.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.hyperioncs.appleseum
+        MARKETING_VERSION: "1.2.1"
+        CURRENT_PROJECT_VERSION: "2706"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Appleseum/Bridge/Appleseum-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Appleseum/Bridge"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Vendor"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lappleseum"
+          - "-lresolv"
+          - "-framework"
+          - "CoreFoundation"
+          - "-framework"
+          - "Security"
+    scheme:
+      testTargets: []
+      gatherCoverageData: false

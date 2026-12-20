@@ -1,9 +1,8 @@
 node_modules/
+build/
 dist/
-*.xcodeproj/
+coverage/
 .DS_Store
-.build/
-out/
-*.ipa
-*.p12
-*.mobileprovision
+*.log
+.env*
+!.env.example
